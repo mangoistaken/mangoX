@@ -157,11 +157,24 @@ Fixed:
 - **Inertia:** store the inverse inertia tensor in body space; world space each step as
   `I_world⁻¹ = R · I_body⁻¹ · Rᵀ`. Static bodies: inverse mass and inverse inertia = 0.
 
-To be decided during the audit (detect from existing code, propose, record here):
-- **Matrix layout:** row- vs column-major; multiplication order (`M * v` vs `v * M`).
-  Must match what the shaders expect.
-- **Quaternion storage:** `w`-first or `w`-last.
-- **Epsilon values** and where they live.
+Proposed in the Phase 0 audit (`docs/design.md` §2.6) — **pending approval**:
+- **Matrix layout:** column-major storage, column vectors, `M * v`, compose
+  right-to-left (`P * V * M`). Matches GLSL / `glUniformMatrix*(…, GL_FALSE, …)`.
+- **Quaternion storage (3D):** `(x, y, z, w)`, w-last; Hamilton product; `a * b` =
+  apply `b` then `a`.
+- **2D rotation state:** `Rot2 {c, s}` (unit complex), renormalized after integration.
+  Angle is derived, never stored as state.
+- **Winding / normals:** polygons CCW, normals outward, manifold normal points A → B.
+- **Epsilons:** numeric in `core/numeric.hpp` (`kEpsilon = 1e-6f` m); physics tunables
+  in `physics/settings.hpp` (`kLinearSlop = 0.005f` m, `kSpeculativeDistance =
+  4·slop`, `kAabbMargin = 0.1f` m, `kRestitutionThreshold = 1` m/s,
+  `kMaxPolygonVertices = 8`). Tuned for objects 0.1–10 m.
+- **Layer order (amends Architecture):** `core → math → collision → physics (bodies,
+  world, contacts, solver) → platform → render → app`. Collision is pure geometry and
+  never sees `Body`; the solver lives inside `physics` (it would otherwise form a cycle
+  with `World::step`).
+- **Determinism scope:** same binary + same inputs → bitwise identical state.
+  `/fp:precise`, no FMA contraction, no fast-math.
 
 ---
 
@@ -196,29 +209,40 @@ To be decided during the audit (detect from existing code, propose, record here)
 
 - **Language:** C++17
 - **Rendering:** OpenGL 3.3 Core + GLFW + GLAD
-- **Build:** Makefile with `find`-based source discovery (compiles `.c` and `.cpp`) —
-  verify it works on the author's platform; migrating to CMake is a candidate fix.
-- **Formatting:** clang-format (`.clang-format`)
+- **Build:** currently a Linux-only Makefile that does not build on Windows.
+  Proposed: CMake ≥ 3.21 + Ninja with presets (`msvc-debug`, `msvc-release`);
+  `/W4 /WX /permissive- /fp:precise`. CMake/Ninja ship with VS 2026 but are not on PATH.
+- **Tests (proposed):** doctest, vendored, under `tests/`.
+- **Platform:** Windows 11, MSVC (VS 2026 / Build Tools 14.44+).
+- **Formatting:** clang-format (`.clang-format`; binary ships with VS under `VC/Tools/Llvm`)
 
 ## Structure
 
+Current (old code, tag `pre-rewrite`; being replaced on branch `rewrite`):
 ```
 src/
   main.cpp
-  math/         vec2.hpp        (→ vec3, mat3, mat4, quat incoming)
+  math/         vec2, vec3, vec4, mat4, quat
   physics/      body.hpp
   collision/    circle, aabb, sat
   renderer/     window, shader
+examples/       polygon_demo.c (broken)
+docs/           design.md      (Phase 0 audit + rebuild plan)
 ```
+Planned layout: see `docs/design.md` §2.4.
 
 ## Status / Direction
 
-**Exists (unreviewed against these standards):** Vec2 math · rigid body + integration ·
-force accumulation · collision detection (AABB / circle / SAT) · impulse-based
-resolution · C → C++ migration · basic GL renderer.
+**Ground-up rebuild in progress** on branch `rewrite`. Plan and audit:
+`docs/design.md`.
 
-**Next:**
-1. Audit (see above) and fix findings in priority order.
-2. Fixed-timestep main loop; headless simulation core.
-3. Persistent manifolds + warm-started sequential-impulse solver + real broadphase (2D).
-4. 3D: Vec3, Mat3/Mat4, quaternions, 3D rigid bodies and inertia tensors.
+- [x] Phase 0 — Audit & plan (awaiting approval)
+- [ ] Phase 1 — Foundation: CMake, core (assert, log, epsilon), math (Vec2, Rot2,
+      Transform2) + unit tests
+- [ ] Phase 2 — Bodies & stepping, fixed timestep, determinism test
+- [ ] Phase 3 — Collision: shapes, dynamic AABB tree, narrowphase, persistent manifolds
+- [ ] Phase 4 — Solver (soft-step sequential impulse, warm start, friction,
+      restitution), sanity tests, benchmark
+- [ ] Phase 5 — Platform, RAII GL wrappers, debug renderer, demo app
+
+Later: 3D (Vec3, Mat33, Quat, Transform3, 3D shapes, GJK/EPA, 3D inertia).
