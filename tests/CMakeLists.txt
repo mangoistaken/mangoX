@@ -2,6 +2,7 @@
 # simulation core is headless.
 add_executable(mangox_tests
     main.cpp
+    alloc_counter.cpp
     core/test_assert.cpp
     core/test_fixed_timestep.cpp
     core/test_log.cpp
@@ -9,7 +10,9 @@ add_executable(mangox_tests
     math/test_vec2.cpp
     math/test_rot2.cpp
     math/test_transform2.cpp
+    physics/test_allocation.cpp
     physics/test_body.cpp
+    physics/test_determinism.cpp
     physics/test_integration.cpp
 )
 mangox_target_options(mangox_tests)
