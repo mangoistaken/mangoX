@@ -163,9 +163,18 @@ Details:
 - CMake ≥ 3.21, `CMakePresets.json` with `msvc-debug`, `msvc-release` (Ninja + cl).
   CMake 4.3 and Ninja 1.13 ship with your VS 2026 install; they are not on PATH — run
   from a *Developer PowerShell for VS*, or I'll add them to PATH with your approval.
-- Warnings: MSVC `/W4 /WX /permissive- /utf-8 /fp:precise`; GCC/Clang
-  `-Wall -Wextra -Wpedantic -Wshadow -Wdouble-promotion -Werror -ffp-contract=off`
-  (`-Wdouble-promotion` enforces "one float precision").
+- **Windows + MSVC only** (decided after Phase 0). No GCC/Clang presets or flags. The
+  *code* stays standard C++17: no `__declspec`, `__debugbreak`, `__forceinline`,
+  `<windows.h>` or other MSVC-only extensions outside `platform/` (and GLFW hides even
+  those). Conformance flags make MSVC reject most non-standard code for us.
+- Flags: `/W4 /WX /permissive- /Zc:preprocessor /Zc:__cplusplus /utf-8 /fp:precise`,
+  with `/external:anglebrackets /external:W0` so third-party headers (doctest, GLFW)
+  can't trip `/WX`. MSVC has no `-Wdouble-promotion`; "one float precision" is kept by
+  C4244/C4305 (on at `/W4`) plus review.
+- Once the CMake build works (Phase 1), delete the Makefile and everything that only
+  existed for it: the `glfw-src/`, `glad-src/`, `raylib-src/` ignore entries,
+  `examples/` (built only by the Makefile's raylib target), and the README build
+  section. CMake is then the only build system.
 - Dependencies: **doctest** vendored (single header, offline builds). **GLFW 3.4** via
   `FetchContent` pinned to the tag. **glad** (GL 3.3 core) generated once and vendored
   in `third_party/glad/` (Python is available to generate it).
@@ -198,7 +207,8 @@ bench/            pile.cpp
 third_party/      doctest/  glad/
 docs/             design.md
 ```
-Removed: `Makefile`, `PLAN.md` (folded into CLAUDE.md Status), `examples/`.
+Removed: `Makefile` and its leftovers (see §2.2), `PLAN.md` (folded into CLAUDE.md
+Status), `examples/`.
 
 CMake targets: `mangox_core` → `mangox_math` (header-only) → `mangox_collision` →
 `mangox_physics` (the four "sim" libs) → `mangox_platform` → `mangox_render` →
@@ -208,7 +218,8 @@ CMake targets: `mangox_core` → `mangox_math` (header-only) → `mangox_collisi
 
 **core**
 - `MX_ASSERT(cond, msg)` — on in Debug (option to keep in Release); logs file/line and
-  breaks. A macro because it must capture `__FILE__`/`__LINE__` and compile out —
+  calls `std::abort()` (portable; the debugger stops there — no `__debugbreak`).
+  A macro because it must capture `__FILE__`/`__LINE__` and compile out —
   the one legitimate macro-as-function (`std::source_location` is C++20).
 - `log(Level, fmt, ...)` + `MX_LOG_*` wrappers.
 - `numeric.hpp`: `kEpsilon`, `isFinite`, `approxEqual(a, b, absTol, relTol)`.

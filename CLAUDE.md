@@ -193,7 +193,7 @@ Proposed in the Phase 0 audit (`docs/design.md` §2.6) — **pending approval**:
 
 ## Workflow
 
-- **Build after every change** and keep the build warning-free (`-Wall -Wextra` or
+- **Build after every change** and keep the build warning-free (MSVC
   `/W4`). A change is not done until it builds and existing tests pass.
 - **Small, reviewable, self-consistent changes.** One concern per change. Large rewrites
   only after making the case and getting approval.
@@ -209,11 +209,16 @@ Proposed in the Phase 0 audit (`docs/design.md` §2.6) — **pending approval**:
 
 - **Language:** C++17
 - **Rendering:** OpenGL 3.3 Core + GLFW + GLAD
+- **Platform:** **Windows-only, MSVC** (VS 2026 / Build Tools 14.44+). No Linux/macOS
+  support for now — but the code stays standard C++17: no MSVC-only extensions
+  (`__declspec`, `__debugbreak`, `__forceinline`, `<windows.h>`, …) outside
+  `platform/`.
 - **Build:** currently a Linux-only Makefile that does not build on Windows.
   Proposed: CMake ≥ 3.21 + Ninja with presets (`msvc-debug`, `msvc-release`);
-  `/W4 /WX /permissive- /fp:precise`. CMake/Ninja ship with VS 2026 but are not on PATH.
+  `/W4 /WX /permissive- /Zc:preprocessor /fp:precise`. CMake/Ninja ship with VS 2026
+  but are not on PATH. Once CMake works, the Makefile and its leftovers are deleted —
+  CMake is the single build system.
 - **Tests (proposed):** doctest, vendored, under `tests/`.
-- **Platform:** Windows 11, MSVC (VS 2026 / Build Tools 14.44+).
 - **Formatting:** clang-format (`.clang-format`; binary ships with VS under `VC/Tools/Llvm`)
 
 ## Structure
