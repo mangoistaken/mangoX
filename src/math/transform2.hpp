@@ -34,6 +34,14 @@ constexpr Transform2 invMul(const Transform2 &a, const Transform2 &b) {
     return {invRotate(a.q, b.p - a.p), invMul(a.q, b.q)};
 }
 
+// Blends two consecutive states for rendering: alpha = 0 → a, alpha = 1 → b.
+// Interpolates the origin linearly and the rotation with nlerp. For bodies whose
+// center of mass is off the origin this differs from the true arc by a negligible
+// amount at step-sized differences.
+inline Transform2 interpolate(const Transform2 &a, const Transform2 &b, float alpha) {
+    return {lerp(a.p, b.p, alpha), nlerp(a.q, b.q, alpha)};
+}
+
 inline bool isValid(const Transform2 &xf) { return isValid(xf.p) && isValid(xf.q); }
 
 } // namespace mx

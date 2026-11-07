@@ -1,5 +1,6 @@
 add_library(mangox_core STATIC
     assert.cpp
+    fixed_timestep.cpp
     log.cpp
 )
 mangox_target_options(mangox_core)

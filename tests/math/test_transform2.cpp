@@ -60,6 +60,21 @@ TEST_CASE("Transform2: mul is associative") {
     CHECK(approxEqualTransform(mul(mul(kA, kB), c), mul(kA, mul(kB, c))));
 }
 
+TEST_CASE("Transform2: interpolate") {
+    const Transform2 a{Vec2{0.0f, 0.0f}, makeRot(0.2f)};
+    const Transform2 b{Vec2{2.0f, -4.0f}, makeRot(0.4f)};
+
+    const Transform2 at0 = interpolate(a, b, 0.0f);
+    const Transform2 at1 = interpolate(a, b, 1.0f);
+    CHECK(approxEqualTransform(at0, a));
+    CHECK(approxEqualTransform(at1, b));
+
+    const Transform2 mid = interpolate(a, b, 0.5f);
+    CHECK(approxEqual(mid.p, Vec2{1.0f, -2.0f}));
+    CHECK(angle(mid.q) == doctest::Approx(0.3f));
+    CHECK(isNormalized(mid.q));
+}
+
 TEST_CASE("Transform2: isValid") {
     CHECK(isValid(kA));
     Transform2 bad = kA;

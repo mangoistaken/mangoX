@@ -3,6 +3,7 @@
 add_executable(mangox_tests
     main.cpp
     core/test_assert.cpp
+    core/test_fixed_timestep.cpp
     core/test_log.cpp
     core/test_numeric.cpp
     math/test_vec2.cpp
