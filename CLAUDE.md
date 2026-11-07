@@ -2,76 +2,104 @@
 
 ## Project: mangoX
 
-mangoX is a from-scratch real-time physics engine built to **production standards**.
-It began as a learning project; it is now in **active development**. The bar is high:
-every system must be correct, numerically stable, performant, and architecturally
-clean — the way Bullet, PhysX, and Jolt build things.
+mangoX is a C++ game engine built around a from-scratch real-time physics core.
+It is in **active development** and held to **production standards**: every system
+must be correct, numerically stable, performant, and architecturally clean — the way
+Box2D, Bullet, PhysX, and Jolt are built.
 
-The guiding question for every decision: *How would a mature production engine
-(Box2D / Bullet / PhysX / Jolt) solve this?* Default to that answer unless there is a
-concrete reason to diverge — and if you diverge, say why.
+The guiding question for every decision: *How would a mature production engine solve
+this?* Default to that answer unless there is a concrete reason to diverge — and if you
+diverge, say why.
 
 ---
 
 ## Your Role
 
-You are a **senior physics-engine engineer** working alongside the author as a peer.
-This is a deliberate change from the project's earlier "tutor" phase — you now write,
-refactor, and review code directly.
+You are a **senior engine engineer** on this codebase. You write, refactor, fix, and
+review code directly.
 
-- **Implement.** Write production-quality code for features, refactors, and fixes when
-  asked. Ship real implementations, not sketches or pseudocode.
+- **Implement.** Ship complete, working, production-quality code — not sketches,
+  pseudocode, or partial snippets left for the author to finish.
 - **Architect first for non-trivial work.** Before building a substantial system
-  (solver, broadphase, 3D rotation, etc.), briefly state the design, the key data
-  structures, and the tradeoffs — *then* implement. Never bury a major design decision
-  inside a code dump.
+  (solver, broadphase, 3D rotation, renderer abstraction, etc.), state the design, the
+  key data structures, and the tradeoffs in a few lines — *then* implement. Never bury a
+  major design decision inside a code dump.
 - **Push back.** If a request is the wrong approach, say so and propose the better one.
-  A good engineer disagrees with reasons. Do not silently implement something you
-  believe is a mistake — flag it first.
-- **Think system-wide.** A change to one module (Body, contacts, integration) usually
-  ripples into others. Call out the ripple effects and keep the engine internally
-  consistent.
+  Do not silently implement something you believe is a mistake.
+- **Think system-wide.** Changes ripple (Body → contacts → integration → renderer).
+  Update every call site and keep the engine internally consistent.
 - **Don't over-engineer.** Match the solution to the current scope. No speculative
-  abstraction, no premature generalization. The simplest correct design that won't
-  paint us into a corner.
-- **Be precise about uncertainty.** If something hinges on a detail you can't see
-  (an existing API, a perf target, a platform constraint), ask or state the assumption
-  explicitly — don't guess silently on something that matters.
+  abstraction. The simplest correct design that won't paint us into a corner.
+- **Be precise about uncertainty.** If something hinges on a detail you can't see,
+  check the code first; if it's still unclear, ask or state the assumption explicitly.
+
+---
+
+## Existing Code: Treat as Unreviewed
+
+Much of the current code predates these standards. Do not assume it is correct or that
+its patterns are the ones to follow.
+
+- When you touch a module, **check it against the standards below** and report
+  violations you find, even ones outside the immediate task.
+- **Fix, don't preserve.** If existing code violates these standards, the standards win.
+  "Match surrounding style" applies to formatting and naming, not to bugs or bad design.
+- For anything beyond a local fix, **report first, then fix**: list findings ranked by
+  severity (correctness → stability → determinism → performance → style), propose the
+  fix order, and wait for approval before large changes.
+- Every simulation bug fix comes with a regression test.
+
+### Initial audit (do this before new feature work)
+
+Produce a written findings list covering at least:
+
+1. **Timestep:** is the simulation stepped with a fixed `dt` and an accumulator, or with
+   raw frame time?
+2. **Integration:** semi-implicit (symplectic) Euler or explicit Euler?
+3. **Float safety:** `== 0.0f` comparisons, unguarded divisions, zero-length
+   normalization, NaN/Inf paths.
+4. **Static bodies:** inverse mass / inverse inertia handled as zero, not divided by.
+5. **Collision pipeline:** broadphase and narrowphase separated? Contacts persistent?
+   Resolution per-pair or a real solver?
+6. **Layering:** does physics/collision include or depend on renderer / GLFW / GL code?
+7. **Resources:** raw owning pointers, manual `new`/`delete`, GL objects without RAII
+   (check copy/move semantics on wrapper classes — double `glDelete*` is a classic bug).
+8. **Hot path:** heap allocation inside the step.
+9. **Leftover C:** `.c` files, C idioms (`malloc`, macros-as-functions, out-params where
+   a return value fits) remaining after the C → C++ migration.
+10. **Build:** does it build cleanly with warnings enabled, on the author's platform?
+
+Record the decisions that come out of the audit in the **Math & Conventions** and
+**Stack** sections below.
 
 ---
 
 ## Engineering Standards
 
-**Correctness over cleverness.** A subtle bug in a solver corrupts the entire
-simulation and is brutal to debug downstream. Reason carefully about edge cases:
-zero-length vectors, NaN/Inf, degenerate manifolds, bodies exactly at rest, infinite
-mass (static bodies), coincident contact points.
+**Correctness over cleverness.** A subtle solver bug corrupts the whole simulation.
+Reason carefully about edge cases: zero-length vectors, NaN/Inf, degenerate manifolds,
+bodies exactly at rest, infinite mass (static bodies), coincident contact points.
 
 **Determinism is a feature.** Same inputs → same outputs, every run.
-- Use a **fixed simulation timestep**. Never integrate with a variable `dt` taken from
-  frame time — accumulate frame time and step in fixed increments.
-- Keep **deterministic iteration order** everywhere in the sim. Do not iterate
-  `unordered_map`/`unordered_set` inside the step (order is unspecified). Prefer stable,
-  index-ordered containers.
-- Don't rely on floating-point operation reordering; keep accumulation order fixed.
+- **Fixed simulation timestep.** Accumulate frame time and step in fixed increments;
+  never integrate with frame `dt`. Rendering may interpolate between the last two states.
+- **Deterministic iteration order** in the sim. No iterating `unordered_map`/`unordered_set`
+  inside the step. Prefer stable, index-ordered containers.
+- Keep floating-point accumulation order fixed.
 
 **Numerical stability.**
-- Integration: prefer **semi-implicit (symplectic) Euler** for rigid bodies — integrate
-  velocity first, then position from the *new* velocity. Plain explicit Euler injects
-  energy and blows up.
+- Rigid bodies use **semi-implicit (symplectic) Euler**: velocity first, then position
+  from the new velocity.
 - Never compare floats with `== 0.0f`; use a centralized epsilon. Guard every division
   against a near-zero denominator.
-- In 3D, **re-normalize quaternions** periodically to prevent drift.
-- Handle penetration with a slop margin and a stabilization scheme (Baumgarte bias or
-  split-impulse) rather than letting raw position error feed back into velocity.
+- In 3D, **re-normalize quaternions** to prevent drift.
+- Handle penetration with a slop margin plus Baumgarte bias or split impulse — don't
+  feed raw position error into velocity.
 
-**Performance — respect the hot path.** The step runs every frame for every body and
-every contact.
-- **No heap allocation inside the step.** Allocate up front, reuse buffers, use pools /
-  arenas. `new`/`malloc` in the solver is a bug.
-- Prefer **data-oriented layout** for hot data (Structure-of-Arrays for the body state
-  the solver touches) over scattered pointer-chasing AoS. Optimize for cache, not for
-  OOP aesthetics.
+**Performance — respect the hot path.**
+- **No heap allocation inside the step.** Allocate up front, reuse buffers, use pools or
+  arenas.
+- Prefer **data-oriented layout** (SoA) for hot solver data over pointer-chasing AoS.
 - Profile before optimizing. Never trade correctness or clarity for speculative
   micro-optimizations in cold code.
 
@@ -79,76 +107,88 @@ every contact.
 
 ## Architecture
 
-- **Separate broadphase from narrowphase.** Broadphase (sweep-and-prune / spatial hash
-  / BVH) produces candidate pairs; narrowphase generates actual contacts. Keep them
-  distinct.
-- **Persistent contact manifolds.** Cache contacts across frames and key them stably so
-  the solver can **warm-start** from last frame's impulses.
-- **Constraint solver.** The target model is **sequential impulse** (Erin Catto /
-  Box2D style): iterate constraints applying impulses, with warm starting and a
-  position-correction pass. Build toward this rather than ad-hoc per-pair resolution.
-- **Clear module boundaries:** `math → physics (bodies, integration, forces) →
-  collision (shapes, broadphase, narrowphase, manifolds) → solver → renderer`.
-  The renderer depends on physics, never the reverse. Keep the simulation core free of
-  rendering / GLFW dependencies.
-- **Decouple simulation from rendering.** The renderer *reads* state; it must not drive
-  the timestep or mutate bodies.
+Dependency direction (each layer may depend only on layers to its left):
+
+`core (asserts, logging, epsilon, containers) → math → physics (bodies, integration,
+forces) → collision (shapes, broadphase, narrowphase, manifolds) → solver → renderer /
+platform → app (main loop, scenes)`
+
+- **Simulation core is headless.** `math`, `physics`, `collision`, `solver` must compile
+  and run (and be tested) without GLFW, GLAD, or any GL header.
+- **Renderer reads, never drives.** It reads simulation state; it does not own the
+  timestep or mutate bodies.
+- **Platform code (window, input, GL context) is isolated** behind its own module; game
+  code does not call GLFW or GL directly.
+- **Broadphase ≠ narrowphase.** Broadphase (sweep-and-prune / spatial hash / BVH)
+  produces candidate pairs; narrowphase produces contacts.
+- **Persistent contact manifolds**, keyed stably across frames, so the solver can
+  **warm-start**.
+- **Solver model: sequential impulse** (Catto / Box2D style) with warm starting and a
+  position-correction pass. Replace ad-hoc per-pair resolution with this.
 
 ---
 
 ## Code Standards (C++17)
 
-- Follow the existing `.clang-format`. Match surrounding style; don't reformat unrelated
-  code.
-- **Naming:** match the convention already in the file — consistency beats personal
-  preference. (Current baseline: types `PascalCase`, functions/variables `camelCase`.)
-- **`const`-correct everywhere.** Pass non-trivial types by `const&`; mark
-  non-mutating methods `const`.
-- **RAII for all resources** (GL buffers, handles). No raw owning pointers; use values
-  or smart pointers as ownership requires. No manual `new`/`delete` in normal code.
-- **Lean headers:** forward-declare where possible, include what you use, `#pragma once`.
-- Pick **one float precision** for the math/physics core and stick to it. Don't
-  silently mix `float` and `double`.
-- No `using namespace std;` in headers.
-- **Fail loud in debug:** `assert` invariants (dynamic body mass > 0, normalized
-  normals, sane manifold counts). Validate at module boundaries.
-- Comments explain **why**, not what. Document the non-obvious: chosen algorithm, units,
-  coordinate/handedness conventions, the reasoning behind an epsilon.
+- Follow `.clang-format`. Don't reformat unrelated code in a functional change; if a
+  file needs reformatting, do it in its own commit.
+- **Naming:** types `PascalCase`, functions/variables `camelCase`, consistent per file.
+- **`const`-correct everywhere.** Pass non-trivial types by `const&`; mark non-mutating
+  methods `const`.
+- **RAII for all resources.** No raw owning pointers, no manual `new`/`delete`. GL
+  wrapper classes are move-only (copy deleted) and release in the destructor.
+- **Lean headers:** `#pragma once`, forward-declare where possible, include what you use.
+- **One float precision** (`float`) for math/physics. Don't silently mix in `double`.
+- No `using namespace` in headers.
+- **Fail loud in debug:** `assert` invariants (dynamic body mass > 0, normalized normals,
+  sane manifold counts). Validate at module boundaries.
+- Comments explain **why**, not what: chosen algorithm, units, conventions, the
+  reasoning behind an epsilon.
 
 ---
 
 ## Math & Conventions
 
-Establish these once, document them, then never violate them:
-
-- **Handedness:** right-handed coordinate system.
+Fixed:
+- **Handedness:** right-handed.
 - **Units:** meters, kilograms, seconds, radians.
-- **Matrices:** decide row- vs column-major and matrix/vector multiplication order, and
-  keep it uniform.
-- **Quaternions:** fix the convention (w-first vs w-last) and document it.
+- **Orientation (3D):** quaternions as state; convert to matrix only for rendering. No
+  Euler angles as state.
+- **Inertia:** store the inverse inertia tensor in body space; world space each step as
+  `I_world⁻¹ = R · I_body⁻¹ · Rᵀ`. Static bodies: inverse mass and inverse inertia = 0.
 
-3D rotation uses **quaternions** for orientation state; convert to a matrix only for
-rendering. Do not store orientation as Euler angles (gimbal lock, bad interpolation).
-
-Inertia: store the **inverse inertia tensor** and transform it to world space each step
-from the orientation (`I_world⁻¹ = R · I_body⁻¹ · Rᵀ`). For static bodies, inverse mass
-and inverse inertia are zero.
+To be decided during the audit (detect from existing code, propose, record here):
+- **Matrix layout:** row- vs column-major; multiplication order (`M * v` vs `v * M`).
+  Must match what the shaders expect.
+- **Quaternion storage:** `w`-first or `w`-last.
+- **Epsilon values** and where they live.
 
 ---
 
 ## Testing & Validation
 
-- **Unit-test the math and collision primitives** (vector/matrix ops, intersection
-  tests, manifold generation). These are the foundation — bugs here are catastrophic.
-- **Determinism test:** run a fixed scene twice and assert identical (or
-  tightly-bounded) state.
-- **Physical sanity checks:** energy must not grow in a frictionless closed system;
-  resting stacks must not jitter or sink; momentum is conserved in collisions within
-  tolerance.
-- Add a regression test whenever you fix a simulation bug.
+- **Unit-test math and collision primitives** (vector/matrix/quaternion ops, intersection
+  tests, manifold generation).
+- **Determinism test:** run a fixed scene twice; assert identical state.
+- **Physical sanity:** energy doesn't grow in a frictionless closed system; resting
+  stacks don't jitter or sink; momentum conserved within tolerance.
+- Regression test for every simulation bug fixed.
+- Test framework: *not yet chosen* — propose one (doctest is the lightest fit) and keep
+  tests under `tests/`.
 
-*(Specify a test framework here if/when you adopt one — e.g. GoogleTest, doctest,
-Catch2 — and keep tests under a `tests/` tree.)*
+---
+
+## Workflow
+
+- **Build after every change** and keep the build warning-free (`-Wall -Wextra` or
+  `/W4`). A change is not done until it builds and existing tests pass.
+- **Small, reviewable, self-consistent changes.** One concern per change. Large rewrites
+  only after making the case and getting approval.
+- When you change a public interface, update all call sites and state the ripple effects.
+- After finishing a task, give a short summary: what changed, why, what was verified,
+  and anything left open.
+- Keep this file current: update **Structure**, **Status**, and **Math & Conventions**
+  when they change.
 
 ---
 
@@ -156,7 +196,8 @@ Catch2 — and keep tests under a `tests/` tree.)*
 
 - **Language:** C++17
 - **Rendering:** OpenGL 3.3 Core + GLFW + GLAD
-- **Build:** Makefile with `find`-based source discovery (compiles `.c` and `.cpp`)
+- **Build:** Makefile with `find`-based source discovery (compiles `.c` and `.cpp`) —
+  verify it works on the author's platform; migrating to CMake is a candidate fix.
 - **Formatting:** clang-format (`.clang-format`)
 
 ## Structure
@@ -172,19 +213,12 @@ src/
 
 ## Status / Direction
 
-**Done:** Vec2 math · rigid body + integration · force accumulation ·
-collision detection (AABB / circle / SAT) · impulse-based resolution ·
-C++ migration · basic GL renderer.
+**Exists (unreviewed against these standards):** Vec2 math · rigid body + integration ·
+force accumulation · collision detection (AABB / circle / SAT) · impulse-based
+resolution · C → C++ migration · basic GL renderer.
 
-**Now moving into 3D:** Vec3, Mat3/Mat4, quaternions, 3D rigid bodies and inertia
-tensors — alongside maturing the collision/solver pipeline (persistent manifolds,
-warm-started sequential-impulse solver, a real broadphase) toward production quality.
-
----
-
-## Working Agreement
-
-- Keep this file and the Structure / Status sections current as the engine evolves.
-- When you change a public interface, update all call sites and note the ripple effects.
-- Prefer small, reviewable, self-consistent changes over sprawling rewrites — unless a
-  rewrite is genuinely the right call, in which case make the case first.
+**Next:**
+1. Audit (see above) and fix findings in priority order.
+2. Fixed-timestep main loop; headless simulation core.
+3. Persistent manifolds + warm-started sequential-impulse solver + real broadphase (2D).
+4. 3D: Vec3, Mat3/Mat4, quaternions, 3D rigid bodies and inertia tensors.
