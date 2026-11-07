@@ -9,9 +9,11 @@ add_executable(mangox_tests
     math/test_vec2.cpp
     math/test_rot2.cpp
     math/test_transform2.cpp
+    physics/test_body.cpp
+    physics/test_integration.cpp
 )
 mangox_target_options(mangox_tests)
 target_include_directories(mangox_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})
-target_link_libraries(mangox_tests PRIVATE mangox_core mangox_math doctest)
+target_link_libraries(mangox_tests PRIVATE mangox_core mangox_math mangox_physics doctest)
 
 add_test(NAME mangox_tests COMMAND mangox_tests)

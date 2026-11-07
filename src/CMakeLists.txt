@@ -3,3 +3,4 @@
 # The sim libraries never see GLFW/GL include paths, so a GL include there fails to compile.
 add_subdirectory(core)
 add_subdirectory(math)
+add_subdirectory(physics)
