@@ -5,6 +5,9 @@ add_executable(mangox_tests
     core/test_assert.cpp
     core/test_log.cpp
     core/test_numeric.cpp
+    math/test_vec2.cpp
+    math/test_rot2.cpp
+    math/test_transform2.cpp
 )
 mangox_target_options(mangox_tests)
 target_include_directories(mangox_tests PRIVATE ${CMAKE_CURRENT_SOURCE_DIR})

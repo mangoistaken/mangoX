@@ -7,8 +7,7 @@
 namespace mx {
 namespace {
 
-void defaultAssertHandler(const char *expression, const char *message, const char *file,
-                          int line) {
+void defaultAssertHandler(const char *expression, const char *message, const char *file, int line) {
     logError("assert failed: %s (%s) at %s:%d", expression, message, file, line);
     std::abort();
 }
