@@ -1,35 +1,25 @@
 # mangoX
 
-A physics engine written in C++ from scratch, as a hobby and learning project.
+A C++17 game engine built around a from-scratch real-time 2D physics core (3D later).
+No physics libraries. Rendering will use OpenGL 3.3 Core + GLFW + GLAD.
 
-The goal is to implement physics and math by hand — no physics libraries. Rendering uses OpenGL 3.3 Core + GLFW + GLAD.
+The engine is being rebuilt from the ground up; see `docs/design.md` for the plan and
+`CLAUDE.md` for engineering standards and current status. The previous code is tagged
+`pre-rewrite`.
 
-## Features
+## Requirements
 
-- [x] Vec2 math (add, sub, scale, dot, length, normalize)
-- [x] Rigid body (position, velocity, rotation, angular velocity, mass)
-- [x] Euler integration
-- [x] Force accumulation
-- [x] Collision detection — circle, AABB, SAT (convex polygons)
-- [x] Collision resolution — impulse-based
-- [x] OpenGL renderer — window, shader, colored triangle
-- [ ] Vec3, Mat4
-- [ ] 3D rigid body
-- [ ] 3D collision detection
+- Windows, Visual Studio 2026 (or Build Tools) with the C++ workload
+- Run commands from a **Developer PowerShell for VS**, which provides `cl`, `cmake`
+  and `ninja`
 
-## Build
+## Build and test
 
-Requires GLFW built from source (included at `glfw-src/`) and GLAD (included at `glad-src/`).
-
-```bash
-make        # build
-make run    # build and run
-make clean  # remove build artifacts
+```powershell
+cmake --preset msvc-debug          # configure (once)
+cmake --build --preset msvc-debug  # build
+ctest --preset msvc-debug          # run tests
 ```
 
-## Dependencies
-
-- g++
-- GLFW (built from source, no system install needed)
-- GLAD (included)
-- clang-format (optional, for formatting)
+Use `msvc-release` instead of `msvc-debug` for an optimized build (asserts off).
+Build output goes to `build/<preset>/`.
