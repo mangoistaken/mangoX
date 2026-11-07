@@ -93,12 +93,16 @@ bodies exactly at rest, infinite mass (static bodies), coincident contact points
 - Never compare floats with `== 0.0f`; use a centralized epsilon. Guard every division
   against a near-zero denominator.
 - In 3D, **re-normalize quaternions** to prevent drift.
-- Handle penetration with a slop margin plus Baumgarte bias or split impulse — don't
-  feed raw position error into velocity.
+- Handle penetration with a slop margin plus **soft-step** position correction (Box2D v3:
+  substeps, soft contact constraints, a relax pass that removes the bias velocity) —
+  don't feed raw position error into velocity. (Decided in Phase 0 over plain
+  Baumgarte, which adds energy, and split impulse, which needs a second velocity state.)
 
 **Performance — respect the hot path.**
-- **No heap allocation inside the step.** Allocate up front, reuse buffers, use pools or
-  arenas.
+- **No heap allocation inside the step** once warmed up. Allocate up front from
+  `WorldDef` capacities, reuse buffers, take per-step scratch from an arena. Containers
+  may grow (with a debug log) if a capacity is exceeded. Enforced by a test that counts
+  allocations during steps after warm-up and requires zero.
 - Prefer **data-oriented layout** (SoA) for hot solver data over pointer-chasing AoS.
 - Profile before optimizing. Never trade correctness or clarity for speculative
   micro-optimizations in cold code.
@@ -109,17 +113,26 @@ bodies exactly at rest, infinite mass (static bodies), coincident contact points
 
 Dependency direction (each layer may depend only on layers to its left):
 
-`core (asserts, logging, epsilon, containers) → math → physics (bodies, integration,
-forces) → collision (shapes, broadphase, narrowphase, manifolds) → solver → renderer /
-platform → app (main loop, scenes)`
+`core (asserts, logging, epsilon, containers) → math → collision (shapes, broadphase,
+narrowphase, manifolds) → physics (bodies, world, contacts, solver) → platform → render
+→ app (main loop, scenes)`
 
-- **Simulation core is headless.** `math`, `physics`, `collision`, `solver` must compile
-  and run (and be tested) without GLFW, GLAD, or any GL header.
+Each layer is its own CMake target (`mangox_core`, `mangox_math`, …) linking only the
+layers to its left.
+
+- **Collision is pure geometry.** Shapes + transforms in, manifolds out. It never sees
+  `Body` and never applies impulses.
+- **The solver lives inside `physics`** (`physics/contact_solver.*`): `World::step` calls
+  it, so a separate layer above physics would be a dependency cycle.
+- **Simulation core is headless.** `core`, `math`, `collision`, `physics` must compile
+  and run (and be tested) without GLFW, GLAD, or any GL header. Only the platform/render
+  targets get GLFW/glad include paths, so a GL include in the sim fails to compile.
+  `mangox_tests` links only sim targets.
 - **Renderer reads, never drives.** It reads simulation state; it does not own the
   timestep or mutate bodies.
 - **Platform code (window, input, GL context) is isolated** behind its own module; game
   code does not call GLFW or GL directly.
-- **Broadphase ≠ narrowphase.** Broadphase (sweep-and-prune / spatial hash / BVH)
+- **Broadphase ≠ narrowphase.** Broadphase (dynamic AABB tree with fat AABBs, planned)
   produces candidate pairs; narrowphase produces contacts.
 - **Persistent contact manifolds**, keyed stably across frames, so the solver can
   **warm-start**.
@@ -134,14 +147,25 @@ platform → app (main loop, scenes)`
   file needs reformatting, do it in its own commit.
 - **Naming:** types `PascalCase`, functions/variables `camelCase`, consistent per file.
 - **`const`-correct everywhere.** Pass non-trivial types by `const&`; mark non-mutating
-  methods `const`.
+  methods `const`. Exception: 8-byte math types (`Vec2`, `Rot2`) go by value;
+  `Transform2` and larger go by `const&`.
+- **Namespace `mx`.** Includes are relative to `src/`: `#include "math/vec2.hpp"`.
+  Third-party headers use `<>` (compiled at `/external:W0`).
+- **Math API:** plain aggregates (`Vec2{1.0f, 2.0f}`) with free functions (`dot`,
+  `cross`, `rotate`, `mul`, …), so the 3D types can mirror the same names.
+- **Logging:** `logInfo/logWarning/logError` (printf-style, arguments limited to
+  arithmetic types and pointers at compile time). No `printf`/`fprintf` elsewhere.
 - **RAII for all resources.** No raw owning pointers, no manual `new`/`delete`. GL
   wrapper classes are move-only (copy deleted) and release in the destructor.
 - **Lean headers:** `#pragma once`, forward-declare where possible, include what you use.
 - **One float precision** (`float`) for math/physics. Don't silently mix in `double`.
 - No `using namespace` in headers.
-- **Fail loud in debug:** `assert` invariants (dynamic body mass > 0, normalized normals,
-  sane manifold counts). Validate at module boundaries.
+- **Fail loud in debug:** `MX_ASSERT(cond, "msg")` invariants (dynamic body mass > 0,
+  normalized normals, sane manifold counts); not `<cassert>`. Validate at module
+  boundaries. Asserts are on in Debug, off in Release (unless
+  `-DMANGOX_ASSERTS_IN_RELEASE=ON`); a disabled assert does not evaluate its condition.
+  Tests check that an assert fires with `test::ScopedAssertCatcher`
+  (`tests/test_helpers.hpp`).
 - Comments explain **why**, not what: chosen algorithm, units, conventions, the
   reasoning behind an epsilon.
 
@@ -157,22 +181,34 @@ Fixed:
 - **Inertia:** store the inverse inertia tensor in body space; world space each step as
   `I_world⁻¹ = R · I_body⁻¹ · Rᵀ`. Static bodies: inverse mass and inverse inertia = 0.
 
-Proposed in the Phase 0 audit (`docs/design.md` §2.6) — **pending approval**:
+Decided in Phase 0 (`docs/design.md` §2.6):
 - **Matrix layout:** column-major storage, column vectors, `M * v`, compose
   right-to-left (`P * V * M`). Matches GLSL / `glUniformMatrix*(…, GL_FALSE, …)`.
+  (No matrix type exists yet; Mat22 is deferred until a consumer needs it.)
 - **Quaternion storage (3D):** `(x, y, z, w)`, w-last; Hamilton product; `a * b` =
   apply `b` then `a`.
-- **2D rotation state:** `Rot2 {c, s}` (unit complex), renormalized after integration.
-  Angle is derived, never stored as state.
+- **2D rotation state:** `Rot2 {c, s}` (unit complex, `math/rot2.hpp`). Angle is
+  derived (`angle(q)`, in [-π, π]), never stored. `mul(q, r)` = apply `r` then `q`.
+  `integrate(q, ω·dt)` is first-order + renormalize (applies atan(Δ) instead of Δ:
+  ~Δ²/3 relative error) — the same scheme quaternions will use.
+- **Transforms:** `Transform2 {p, q}`, world = q·local + p. `mul(A, B)` = apply B then
+  A; `invMul(A, B)` = B in A's frame.
+- **2D cross products:** `cross(Vec2, Vec2) → float` (z of the 3D cross);
+  `cross(float ω, Vec2 r) = ω × r`; `perp(v)` = +90° (CCW).
+- **Normalization:** `normalize(v)` returns the zero vector when |v| < `kEpsilon`
+  (`directionAndLength` also returns the true length). No `Vec2 / float` operator —
+  divisions are written as an explicitly guarded inverse.
 - **Winding / normals:** polygons CCW, normals outward, manifold normal points A → B.
-- **Epsilons:** numeric in `core/numeric.hpp` (`kEpsilon = 1e-6f` m); physics tunables
-  in `physics/settings.hpp` (`kLinearSlop = 0.005f` m, `kSpeculativeDistance =
-  4·slop`, `kAabbMargin = 0.1f` m, `kRestitutionThreshold = 1` m/s,
-  `kMaxPolygonVertices = 8`). Tuned for objects 0.1–10 m.
-- **Layer order (amends Architecture):** `core → math → collision → physics (bodies,
-  world, contacts, solver) → platform → render → app`. Collision is pure geometry and
-  never sees `Body`; the solver lives inside `physics` (it would otherwise form a cycle
-  with `World::step`).
+- **Epsilons** — numeric, in `core/numeric.hpp`:
+  - `kEpsilon = 1e-6f` — a length below this is zero (1 µm).
+  - `kRelativeTolerance = 1e-5f` — default relative tolerance of `approxEqual`.
+  - `kUnitTolerance = 1e-4f` — allowed | |v|² − 1 | for `isNormalized`.
+  - `approxEqual` is false for any NaN/Inf input.
+  
+  Physics tunables, planned in `physics/settings.hpp` (Phase 2+): `kLinearSlop =
+  0.005f` m, `kSpeculativeDistance = 4·slop`, `kAabbMargin = 0.1f` m,
+  `kRestitutionThreshold = 1` m/s, `kMaxPolygonVertices = 8`. Tuned for objects
+  0.1–10 m.
 - **Determinism scope:** same binary + same inputs → bitwise identical state.
   `/fp:precise`, no FMA contraction, no fast-math.
 
@@ -186,8 +222,9 @@ Proposed in the Phase 0 audit (`docs/design.md` §2.6) — **pending approval**:
 - **Physical sanity:** energy doesn't grow in a frictionless closed system; resting
   stacks don't jitter or sink; momentum conserved within tolerance.
 - Regression test for every simulation bug fixed.
-- Test framework: *not yet chosen* — propose one (doctest is the lightest fit) and keep
-  tests under `tests/`.
+- Test framework: **doctest** (vendored, `third_party/doctest`). Tests live under
+  `tests/<module>/test_*.cpp` and are listed in `tests/CMakeLists.txt`; everything
+  builds into one `mangox_tests` executable run by `ctest`.
 
 ---
 
@@ -213,41 +250,60 @@ Proposed in the Phase 0 audit (`docs/design.md` §2.6) — **pending approval**:
   support for now — but the code stays standard C++17: no MSVC-only extensions
   (`__declspec`, `__debugbreak`, `__forceinline`, `<windows.h>`, …) outside
   `platform/`.
-- **Build:** currently a Linux-only Makefile that does not build on Windows.
-  Proposed: CMake ≥ 3.21 + Ninja with presets (`msvc-debug`, `msvc-release`);
-  `/W4 /WX /permissive- /Zc:preprocessor /fp:precise`. CMake/Ninja ship with VS 2026
-  but are not on PATH. Once CMake works, the Makefile and its leftovers are deleted —
-  CMake is the single build system.
-- **Tests (proposed):** doctest, vendored, under `tests/`.
+- **Build:** CMake (≥ 3.21) + Ninja, the only build system. Presets `msvc-debug`
+  (asserts on) and `msvc-release` (benchmarks). Flags (`cmake/CompilerWarnings.cmake`):
+  `/W4 /WX /permissive- /Zc:preprocessor /Zc:__cplusplus /utf-8 /fp:precise
+  /external:anglebrackets /external:W0`. Non-MSVC compilers are rejected at configure.
+- **Tests:** doctest 2.4.12, vendored.
 - **Formatting:** clang-format (`.clang-format`; binary ships with VS under `VC/Tools/Llvm`)
+
+### Build & test commands
+
+Run from a **Developer PowerShell for VS** (it puts `cl`, `cmake`, `ninja` on PATH), in
+the repo root:
+
+```powershell
+cmake --preset msvc-debug            # configure (first time, or after CMakeLists changes)
+cmake --build --preset msvc-debug    # build
+ctest --preset msvc-debug            # run all tests (prints output on failure)
+
+.\build\msvc-debug\tests\mangox_tests.exe   # run tests directly (per-case output)
+.\build\msvc-debug\tests\mangox_tests.exe -tc="Rot2*"   # filter by test-case name
+```
+
+Swap `msvc-debug` → `msvc-release` for the optimized build. Output: `build/<preset>/`.
 
 ## Structure
 
-Current (old code, tag `pre-rewrite`; being replaced on branch `rewrite`):
 ```
+CMakeLists.txt  CMakePresets.json  cmake/CompilerWarnings.cmake
 src/
-  main.cpp
-  math/         vec2, vec3, vec4, mat4, quat
-  physics/      body.hpp
-  collision/    circle, aabb, sat
-  renderer/     window, shader
-examples/       polygon_demo.c (broken)
-docs/           design.md      (Phase 0 audit + rebuild plan)
+  core/         assert (MX_ASSERT, handler), log, numeric (epsilons, approxEqual)
+  math/         scalar (kPi, lerp), vec2, rot2, transform2      — header-only
+tests/
+  main.cpp  test_helpers.hpp (ScopedAssertCatcher)
+  core/  math/  test_*.cpp
+third_party/    doctest/
+docs/           design.md   (Phase 0 audit + rebuild plan)
 ```
-Planned layout: see `docs/design.md` §2.4.
+Still to come (`docs/design.md` §2.4): `collision/`, `physics/`, `platform/`,
+`render/`, `app/`, `bench/`.
 
 ## Status / Direction
 
 **Ground-up rebuild in progress** on branch `rewrite`. Plan and audit:
 `docs/design.md`.
 
-- [x] Phase 0 — Audit & plan (awaiting approval)
-- [ ] Phase 1 — Foundation: CMake, core (assert, log, epsilon), math (Vec2, Rot2,
-      Transform2) + unit tests
-- [ ] Phase 2 — Bodies & stepping, fixed timestep, determinism test
+- [x] Phase 0 — Audit & plan (approved)
+- [x] Phase 1 — Foundation: CMake, core (assert, log, epsilon), math (Vec2, Rot2,
+      Transform2) + unit tests. Makefile and pre-rewrite sources removed.
+- [ ] Phase 2 — Bodies & stepping, `FixedTimestep`, arena, determinism test,
+      allocation-counting test
 - [ ] Phase 3 — Collision: shapes, dynamic AABB tree, narrowphase, persistent manifolds
 - [ ] Phase 4 — Solver (soft-step sequential impulse, warm start, friction,
       restitution), sanity tests, benchmark
 - [ ] Phase 5 — Platform, RAII GL wrappers, debug renderer, demo app
 
-Later: 3D (Vec3, Mat33, Quat, Transform3, 3D shapes, GJK/EPA, 3D inertia).
+Later: 3D (Vec3, Mat33, Quat, Transform3, 3D shapes, GJK/EPA, 3D inertia). Undecided
+whether 3D replaces 2D (leaning that way) or lives alongside it; this must not affect
+Phases 1–5.

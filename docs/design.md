@@ -1,6 +1,6 @@
 # mangoX rebuild — Phase 0: Audit & Plan
 
-Status: **proposal, awaiting approval.** Nothing in `src/` has changed yet.
+Status: **approved** (pushback points 1–6 accepted; Windows/MSVC-only amendment in §2.2).
 Old code is preserved at tag `pre-rewrite`.
 
 ---
