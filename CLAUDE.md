@@ -205,10 +205,35 @@ Decided in Phase 0 (`docs/design.md` §2.6):
   - `kUnitTolerance = 1e-4f` — allowed | |v|² − 1 | for `isNormalized`.
   - `approxEqual` is false for any NaN/Inf input.
   
-  Physics tunables, planned in `physics/settings.hpp` (Phase 2+): `kLinearSlop =
-  0.005f` m, `kSpeculativeDistance = 4·slop`, `kAabbMargin = 0.1f` m,
-  `kRestitutionThreshold = 1` m/s, `kMaxPolygonVertices = 8`. Tuned for objects
-  0.1–10 m.
+  Physics tunables, in `physics/settings.hpp`:
+  - `kMaxRotationPerStep = 0.25π` — angular speed clamp (bounds `Rot2` integration
+    error; ~47 rad/s at 60 Hz).
+  - `kDefaultMaxLinearSpeed = 400` m/s — `WorldDef::maxLinearSpeed` default; keeps an
+    exploding body finite.
+  - Planned (Phase 3+): `kLinearSlop = 0.005f` m, `kSpeculativeDistance = 4·slop`,
+    `kAabbMargin = 0.1f` m, `kRestitutionThreshold = 1` m/s,
+    `kMaxPolygonVertices = 8`. Tuned for objects 0.1–10 m.
+- **Bodies (`physics/`):**
+  - Handles are `BodyId {index, generation}`; `World::isValid(id)` detects stale ones.
+    Slots are reused LIFO. A default `BodyId` is never valid.
+  - `BodyDef::type` defaults to **Static** (Box2D convention).
+  - A new dynamic body is 1 kg at its origin with zero rotational inertia (can't
+    rotate) until `setMassData` — or, from Phase 3, its shapes — set mass properties.
+    `rotationalInertia` is about the center of mass; 0 means "can't rotate".
+  - The **center of mass** is what gets integrated; the origin follows
+    (`p = c − q·localCenter`). Linear velocity is the center of mass's velocity.
+  - Gravity is an acceleration (`gravityScale · g`, independent of mass).
+  - Damping: `v ← v / (1 + c·dt)` (stable for any `c·dt`).
+  - Mutators on static bodies (forces, impulses, velocities, mass) are silent no-ops;
+    `setTransform` works on any body and also resets the previous transform.
+  - Step order: save previous transforms → integrate velocities → *(solver, Phase 4)*
+    → clamp speeds + integrate positions → clear forces.
+  - Inside `World` members, call the free predicates as `mx::isValid(...)`:
+    `World::isValid(BodyId)` hides them.
+- **Fixed timestep (`core/fixed_timestep.hpp`):** the app owns time. `advance(frame)`
+  returns how many `world.step(dt)` calls to make, at most `maxStepsPerFrame`
+  (default 4); excess time is dropped (`droppedSeconds()`), negative/NaN frame time is
+  ignored. Render with `interpolate(getPreviousTransform, getTransform, alpha())`.
 - **Determinism scope:** same binary + same inputs → bitwise identical state.
   `/fp:precise`, no FMA contraction, no fast-math.
 
@@ -246,7 +271,8 @@ Decided in Phase 0 (`docs/design.md` §2.6):
 
 - **Language:** C++17
 - **Rendering:** OpenGL 3.3 Core + GLFW + GLAD
-- **Platform:** **Windows-only, MSVC** (VS 2026 / Build Tools 14.44+). No Linux/macOS
+- **Platform:** **Windows-only, MSVC.** Reference toolchain: VS 2026 Community, MSVC
+  14.51 (from its Developer PowerShell). No Linux/macOS
   support for now — but the code stays standard C++17: no MSVC-only extensions
   (`__declspec`, `__debugbreak`, `__forceinline`, `<windows.h>`, …) outside
   `platform/`.
@@ -278,16 +304,19 @@ Swap `msvc-debug` → `msvc-release` for the optimized build. Output: `build/<pr
 ```
 CMakeLists.txt  CMakePresets.json  cmake/CompilerWarnings.cmake
 src/
-  core/         assert (MX_ASSERT, handler), log, numeric (epsilons, approxEqual)
+  core/         assert (MX_ASSERT, handler), log, numeric (epsilons, approxEqual),
+                fixed_timestep
   math/         scalar (kPi, lerp), vec2, rot2, transform2      — header-only
+  physics/      settings, body (BodyId/BodyDef/MassData + storage structs), world
 tests/
   main.cpp  test_helpers.hpp (ScopedAssertCatcher)
-  core/  math/  test_*.cpp
+  alloc_counter.*  (replacement operator new; AllocationScope)
+  core/  math/  physics/  test_*.cpp
 third_party/    doctest/
 docs/           design.md   (Phase 0 audit + rebuild plan)
 ```
-Still to come (`docs/design.md` §2.4): `collision/`, `physics/`, `platform/`,
-`render/`, `app/`, `bench/`.
+Still to come (`docs/design.md` §2.4): `collision/`, `platform/`, `render/`, `app/`,
+`bench/`; `core/arena` when the step first needs scratch memory.
 
 ## Status / Direction
 
@@ -297,8 +326,10 @@ Still to come (`docs/design.md` §2.4): `collision/`, `physics/`, `platform/`,
 - [x] Phase 0 — Audit & plan (approved)
 - [x] Phase 1 — Foundation: CMake, core (assert, log, epsilon), math (Vec2, Rot2,
       Transform2) + unit tests. Makefile and pre-rewrite sources removed.
-- [ ] Phase 2 — Bodies & stepping, `FixedTimestep`, arena, determinism test,
-      allocation-counting test
+- [x] Phase 2 — Bodies & stepping: `World`, static/dynamic bodies, forces/impulses,
+      semi-implicit Euler about the center of mass, speed clamps, `FixedTimestep`
+      with step cap + alpha, determinism test, zero-allocation test. (Arena and
+      kinematic bodies deferred until something needs them.)
 - [ ] Phase 3 — Collision: shapes, dynamic AABB tree, narrowphase, persistent manifolds
 - [ ] Phase 4 — Solver (soft-step sequential impulse, warm start, friction,
       restitution), sanity tests, benchmark
