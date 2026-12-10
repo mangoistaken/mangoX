@@ -1,0 +1,27 @@
+[workspace]
+resolver = "3"
+members = ["crates/platform_win32", "crates/game"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+publish = false
+license = "MIT"
+repository = "https://github.com/mangoistaken/mangoX"
+
+[workspace.lints.rust]
+# Every unsafe operation needs its own `unsafe {}` block, even inside an `unsafe fn`,
+# so the scope of each unsafe operation stays visible and reviewable.
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+# Every `unsafe` block carries a `// SAFETY:` comment saying why it is sound.
+undocumented_unsafe_blocks = "warn"
+
+[profile.dev]
+# Keep the dev build fast enough to run the game loop while still debuggable.
+opt-level = 1
+
+[profile.release]
+debug = true # symbols for profiling; does not slow the binary down
