@@ -2,223 +2,143 @@
 
 ## Project: mangoX
 
-mangoX is a C++ game engine built around a from-scratch real-time physics core.
-It is in **active development** and held to **production standards**: every system
-must be correct, numerically stable, performant, and architecturally clean — the way
-Box2D, Bullet, PhysX, and Jolt are built.
+mangoX is a **game engine written in Rust**, built from scratch on Windows. The goal is
+a real, usable engine: one we can make games with and that others could one day use.
 
-The guiding question for every decision: *How would a mature production engine solve
-this?* Default to that answer unless there is a concrete reason to diverge — and if you
-diverge, say why.
+The author learns engine architecture by following Casey Muratori's **Handmade Hero**
+(HH) and translating the ideas to Rust. HH is the learning guide, **not a spec**: when
+HH's choice fits a real engine, follow it; when a modern or Rust-native approach is
+clearly better, diverge and write down why.
 
----
-
-## Your Role
-
-You are a **senior engine engineer** on this codebase. You write, refactor, fix, and
-review code directly.
-
-- **Implement.** Ship complete, working, production-quality code — not sketches,
-  pseudocode, or partial snippets left for the author to finish.
-- **Architect first for non-trivial work.** Before building a substantial system
-  (solver, broadphase, 3D rotation, renderer abstraction, etc.), state the design, the
-  key data structures, and the tradeoffs in a few lines — *then* implement. Never bury a
-  major design decision inside a code dump.
-- **Push back.** If a request is the wrong approach, say so and propose the better one.
-  Do not silently implement something you believe is a mistake.
-- **Think system-wide.** Changes ripple (Body → contacts → integration → renderer).
-  Update every call site and keep the engine internally consistent.
-- **Don't over-engineer.** Match the solution to the current scope. No speculative
-  abstraction. The simplest correct design that won't paint us into a corner.
-- **Be precise about uncertainty.** If something hinges on a detail you can't see,
-  check the code first; if it's still unclear, ask or state the assumption explicitly.
+Earlier history: a C++ 2D physics engine. Archived under git tags `cpp-legacy` (original
+engine) and `cpp-physics-final` (physics rewrite, Phases 0–2). Its design notes are in
+`docs/archive/` and will guide the physics work when we get there.
 
 ---
 
-## Existing Code: Treat as Unreviewed
+## How we work together
 
-Much of the current code predates these standards. Do not assume it is correct or that
-its patterns are the ones to follow.
+The author is **learning while building** and must understand every line in the repo.
 
-- When you touch a module, **check it against the standards below** and report
-  violations you find, even ones outside the immediate task.
-- **Fix, don't preserve.** If existing code violates these standards, the standards win.
-  "Match surrounding style" applies to formatting and naming, not to bugs or bad design.
-- For anything beyond a local fix, **report first, then fix**: list findings ranked by
-  severity (correctness → stability → determinism → performance → style), propose the
-  fix order, and wait for approval before large changes.
-- Every simulation bug fix comes with a regression test.
-
-### Initial audit (do this before new feature work)
-
-Produce a written findings list covering at least:
-
-1. **Timestep:** is the simulation stepped with a fixed `dt` and an accumulator, or with
-   raw frame time?
-2. **Integration:** semi-implicit (symplectic) Euler or explicit Euler?
-3. **Float safety:** `== 0.0f` comparisons, unguarded divisions, zero-length
-   normalization, NaN/Inf paths.
-4. **Static bodies:** inverse mass / inverse inertia handled as zero, not divided by.
-5. **Collision pipeline:** broadphase and narrowphase separated? Contacts persistent?
-   Resolution per-pair or a real solver?
-6. **Layering:** does physics/collision include or depend on renderer / GLFW / GL code?
-7. **Resources:** raw owning pointers, manual `new`/`delete`, GL objects without RAII
-   (check copy/move semantics on wrapper classes — double `glDelete*` is a classic bug).
-8. **Hot path:** heap allocation inside the step.
-9. **Leftover C:** `.c` files, C idioms (`malloc`, macros-as-functions, out-params where
-   a return value fits) remaining after the C → C++ migration.
-10. **Build:** does it build cleanly with warnings enabled, on the author's platform?
-
-Record the decisions that come out of the audit in the **Math & Conventions** and
-**Stack** sections below.
-
----
-
-## Engineering Standards
-
-**Correctness over cleverness.** A subtle solver bug corrupts the whole simulation.
-Reason carefully about edge cases: zero-length vectors, NaN/Inf, degenerate manifolds,
-bodies exactly at rest, infinite mass (static bodies), coincident contact points.
-
-**Determinism is a feature.** Same inputs → same outputs, every run.
-- **Fixed simulation timestep.** Accumulate frame time and step in fixed increments;
-  never integrate with frame `dt`. Rendering may interpolate between the last two states.
-- **Deterministic iteration order** in the sim. No iterating `unordered_map`/`unordered_set`
-  inside the step. Prefer stable, index-ordered containers.
-- Keep floating-point accumulation order fixed.
-
-**Numerical stability.**
-- Rigid bodies use **semi-implicit (symplectic) Euler**: velocity first, then position
-  from the new velocity.
-- Never compare floats with `== 0.0f`; use a centralized epsilon. Guard every division
-  against a near-zero denominator.
-- In 3D, **re-normalize quaternions** to prevent drift.
-- Handle penetration with a slop margin plus Baumgarte bias or split impulse — don't
-  feed raw position error into velocity.
-
-**Performance — respect the hot path.**
-- **No heap allocation inside the step.** Allocate up front, reuse buffers, use pools or
-  arenas.
-- Prefer **data-oriented layout** (SoA) for hot solver data over pointer-chasing AoS.
-- Profile before optimizing. Never trade correctness or clarity for speculative
-  micro-optimizations in cold code.
+- **Explain, don't just produce.** When you write code, explain the why: the Win32 /
+  OS concept, the Rust idiom, the HH idea behind it, and any alternative you rejected.
+  Concepts are explained in Turkish (the author's language); code, comments, commit
+  messages and docs in the repo are in English unless the author asks otherwise.
+- **Small steps.** One concept per change, small enough to review in one sitting. Never
+  write a large system in one go.
+- **Review the author's code** honestly: correctness, `unsafe` soundness, Rust idioms,
+  and how it diverges from HH (and whether that's fine).
+- **Push back** when something is the wrong approach, and propose the better one.
+- **Don't run ahead of the author's HH progress** unless asked; ask which day they are
+  on if it matters.
+- **No commits or pushes** unless the author asks. They review the working tree first.
+- **No AI attribution:** never add `Co-Authored-By: Claude` trailers to commits or
+  "Generated with Claude Code" to PRs. The author is the only contributor.
 
 ---
 
 ## Architecture
 
-Dependency direction (each layer may depend only on layers to its left):
+Cargo workspace. HH's core split: a **platform layer** that owns the OS, and a **game
+layer** that knows nothing about it.
 
-`core (asserts, logging, epsilon, containers) → math → physics (bodies, integration,
-forces) → collision (shapes, broadphase, narrowphase, manifolds) → solver → renderer /
-platform → app (main loop, scenes)`
+```
+platform_win32 (bin "mangox")  ──calls──▶  game (lib)
+  window, input, sound, timing,             update_and_render(memory, input, buffer, …)
+  memory allocation, DLL loading            pure: no OS calls, no windows-sys
+```
 
-- **Simulation core is headless.** `math`, `physics`, `collision`, `solver` must compile
-  and run (and be tested) without GLFW, GLAD, or any GL header.
-- **Renderer reads, never drives.** It reads simulation state; it does not own the
-  timestep or mutate bodies.
-- **Platform code (window, input, GL context) is isolated** behind its own module; game
-  code does not call GLFW or GL directly.
-- **Broadphase ≠ narrowphase.** Broadphase (sweep-and-prune / spatial hash / BVH)
-  produces candidate pairs; narrowphase produces contacts.
-- **Persistent contact manifolds**, keyed stably across frames, so the solver can
-  **warm-start**.
-- **Solver model: sequential impulse** (Catto / Box2D style) with warm starting and a
-  position-correction pass. Replace ad-hoc per-pair resolution with this.
-
----
-
-## Code Standards (C++17)
-
-- Follow `.clang-format`. Don't reformat unrelated code in a functional change; if a
-  file needs reformatting, do it in its own commit.
-- **Naming:** types `PascalCase`, functions/variables `camelCase`, consistent per file.
-- **`const`-correct everywhere.** Pass non-trivial types by `const&`; mark non-mutating
-  methods `const`.
-- **RAII for all resources.** No raw owning pointers, no manual `new`/`delete`. GL
-  wrapper classes are move-only (copy deleted) and release in the destructor.
-- **Lean headers:** `#pragma once`, forward-declare where possible, include what you use.
-- **One float precision** (`float`) for math/physics. Don't silently mix in `double`.
-- No `using namespace` in headers.
-- **Fail loud in debug:** `assert` invariants (dynamic body mass > 0, normalized normals,
-  sane manifold counts). Validate at module boundaries.
-- Comments explain **why**, not what: chosen algorithm, units, conventions, the
-  reasoning behind an epsilon.
+- `platform_win32` is the **only** crate that depends on `windows-sys`. Other platforms
+  would be sibling crates; the game crate never changes for them.
+- The platform hands the game everything per frame (pixel buffer, input, sound buffer,
+  elapsed time) and owns the game's memory.
+- **Planned (HH ~day 21): hot reload.** The game becomes a `cdylib` loaded with
+  `LoadLibrary`; the shared types move into a `game_api` crate, `#[repr(C)]`, and all
+  persistent game state lives in platform-provided memory (nothing crosses the DLL
+  boundary that owns heap memory: no `Vec`/`String`/`Box`). Until then the game is a
+  plain library linked statically.
+- Add crates (math, physics, renderer, assets) only when code actually outgrows its
+  current home — extract, don't predict (HH's "compression-oriented programming").
 
 ---
 
-## Math & Conventions
+## Code Standards
 
-Fixed:
-- **Handedness:** right-handed.
-- **Units:** meters, kilograms, seconds, radians.
-- **Orientation (3D):** quaternions as state; convert to matrix only for rendering. No
-  Euler angles as state.
-- **Inertia:** store the inverse inertia tensor in body space; world space each step as
-  `I_world⁻¹ = R · I_body⁻¹ · Rᵀ`. Static bodies: inverse mass and inverse inertia = 0.
-
-To be decided during the audit (detect from existing code, propose, record here):
-- **Matrix layout:** row- vs column-major; multiplication order (`M * v` vs `v * M`).
-  Must match what the shaders expect.
-- **Quaternion storage:** `w`-first or `w`-last.
-- **Epsilon values** and where they live.
-
----
-
-## Testing & Validation
-
-- **Unit-test math and collision primitives** (vector/matrix/quaternion ops, intersection
-  tests, manifold generation).
-- **Determinism test:** run a fixed scene twice; assert identical state.
-- **Physical sanity:** energy doesn't grow in a frictionless closed system; resting
-  stacks don't jitter or sink; momentum conserved within tolerance.
-- Regression test for every simulation bug fixed.
-- Test framework: *not yet chosen* — propose one (doctest is the lightest fit) and keep
-  tests under `tests/`.
+- **Rust 2024 edition**, stable toolchain. `cargo fmt` default style.
+- **Warning-free:** `cargo clippy --workspace --all-targets -- -D warnings` must pass.
+- **`unsafe` discipline** (FFI makes it unavoidable in the platform layer):
+  - Every `unsafe` block is as small as possible and has a `// SAFETY:` comment saying
+    why it is sound (enforced by `clippy::undocumented_unsafe_blocks`).
+  - `unsafe_op_in_unsafe_fn` is denied: unsafe ops inside an `unsafe fn` still need
+    their own block.
+  - Wrap raw Win32 calls in small safe functions where it makes the caller simpler.
+- **No `static mut`.** HH's globals (`GlobalRunning`, the backbuffer) become a state
+  struct; the window procedure reaches it through `GWLP_USERDATA` (or a similarly
+  explicit mechanism). If something truly must be global, use a safe primitive and say
+  why.
+- **Memory:** follow HH's model — allocate big blocks up front, no per-frame heap
+  allocation in the game loop once warmed up. Arena design gets decided when HH
+  introduces it (~day 30s) and recorded here.
+- **Errors:** platform setup failures return `Result` or log and exit cleanly; no
+  `unwrap()` on OS calls. `debug_assert!` for internal invariants.
+- **Naming:** standard Rust (`snake_case`, `PascalCase` types). Win32 names stay as
+  windows-sys spells them.
+- **Comments explain why**: the OS behavior relied on, units, the reason behind a
+  constant.
+- **One float precision:** `f32` for game math and physics.
 
 ---
 
-## Workflow
+## Conventions (carried over from the C++ physics engine)
 
-- **Build after every change** and keep the build warning-free (`-Wall -Wextra` or
-  `/W4`). A change is not done until it builds and existing tests pass.
-- **Small, reviewable, self-consistent changes.** One concern per change. Large rewrites
-  only after making the case and getting approval.
-- When you change a public interface, update all call sites and state the ripple effects.
-- After finishing a task, give a short summary: what changed, why, what was verified,
-  and anything left open.
-- Keep this file current: update **Structure**, **Status**, and **Math & Conventions**
-  when they change.
+- Right-handed; meters, kilograms, seconds, radians.
+- **Fixed simulation timestep**; render may interpolate. Never integrate with raw
+  frame time. (HH locks the frame rate first; the fixed-step accumulator comes later.)
+- Semi-implicit (symplectic) Euler for rigid bodies.
+- No float `==` comparisons; centralized epsilons; guard divisions; normalize safely.
+- Determinism: same inputs → same outputs. No iteration over hash maps in the sim.
+- Full reasoning: `docs/archive/cpp-physics-design.md`.
 
 ---
 
 ## Stack
 
-- **Language:** C++17
-- **Rendering:** OpenGL 3.3 Core + GLFW + GLAD
-- **Build:** Makefile with `find`-based source discovery (compiles `.c` and `.cpp`) —
-  verify it works on the author's platform; migrating to CMake is a candidate fix.
-- **Formatting:** clang-format (`.clang-format`)
+- **Language:** Rust (stable, edition 2024, MSRV 1.100), MSVC target
+  `x86_64-pc-windows-msvc`.
+- **OS bindings:** `windows-sys` (raw Win32 FFI, closest to HH). Enable only the
+  features used.
+- **Platform:** Windows only for now.
+- **Other crates:** none yet. Each new dependency is a conscious decision, discussed
+  first.
+
+### Commands
+
+```powershell
+cargo build                                          # build (dev profile)
+cargo run                                            # build + run the engine
+cargo clippy --workspace --all-targets -- -D warnings
+cargo fmt
+cargo test --workspace
+```
+
+---
 
 ## Structure
 
 ```
-src/
-  main.cpp
-  math/         vec2.hpp        (→ vec3, mat3, mat4, quat incoming)
-  physics/      body.hpp
-  collision/    circle, aabb, sat
-  renderer/     window, shader
+Cargo.toml                 workspace, shared lints and profiles
+crates/
+  platform_win32/          the executable (mangox.exe); Win32 platform layer
+  game/                    platform-independent game layer
+docs/
+  archive/                 C++ physics engine design + Turkish walkthrough
 ```
 
-## Status / Direction
+## Status
 
-**Exists (unreviewed against these standards):** Vec2 math · rigid body + integration ·
-force accumulation · collision detection (AABB / circle / SAT) · impulse-based
-resolution · C → C++ migration · basic GL renderer.
-
-**Next:**
-1. Audit (see above) and fix findings in priority order.
-2. Fixed-timestep main loop; headless simulation core.
-3. Persistent manifolds + warm-started sequential-impulse solver + real broadphase (2D).
-4. 3D: Vec3, Mat3/Mat4, quaternions, 3D rigid bodies and inertia tensors.
+- [x] Workspace skeleton; HH day 1 (message box via windows-sys)
+- [ ] Window + message loop (HH day 2–3)
+- [ ] Backbuffer + software rendering, first call into `game` (HH day 4–5)
+- [ ] Input (XInput, keyboard), sound, timing, frame-rate lock
+- [ ] Hot reload (game as DLL)
+- [ ] Memory arenas
