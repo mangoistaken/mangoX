@@ -57,7 +57,7 @@ a modern or Rust-native approach fits better, mangoX takes it.
 ## Roadmap
 
 - [x] Workspace skeleton, first Win32 call
-- [ ] Window and message loop
+- [x] Window and message loop
 - [ ] Backbuffer and software rendering
 - [ ] Keyboard and gamepad input
 - [ ] Sound output
