@@ -73,12 +73,20 @@ platform_win32 (bin "mangox")  ──calls──▶  game (lib)
 
 - **Rust 2024 edition**, stable toolchain. `cargo fmt` default style.
 - **Warning-free:** `cargo clippy --workspace --all-targets -- -D warnings` must pass.
+  Lints live in the root `Cargo.toml` (`[workspace.lints]`); crates only opt in with
+  `[lints] workspace = true`. Plain `cargo clippy` reports them as warnings and still
+  exits successfully; only the `-D warnings` run counts.
 - **`unsafe` discipline** (FFI makes it unavoidable in the platform layer):
-  - Every `unsafe` block is as small as possible and has a `// SAFETY:` comment saying
-    why it is sound (enforced by `clippy::undocumented_unsafe_blocks`).
+  - **One unsafe operation per `unsafe` block**, each with a `// SAFETY:` comment saying
+    why that operation is sound (`clippy::multiple_unsafe_ops_per_block`,
+    `clippy::undocumented_unsafe_blocks`).
   - `unsafe_op_in_unsafe_fn` is denied: unsafe ops inside an `unsafe fn` still need
     their own block.
+  - The `game` crate forbids `unsafe` entirely (`#![forbid(unsafe_code)]`).
   - Wrap raw Win32 calls in small safe functions where it makes the caller simpler.
+- **Output:** all diagnostic output goes through `debug_log`, which never panics. The
+  print macros (`println!`, `eprintln!`, `dbg!`) are linted: they panic on a failed
+  write, and a panic in the window procedure aborts the process.
 - **No `static mut`.** HH's globals (`GlobalRunning`, the backbuffer) become a state
   struct; the window procedure reaches it through `GWLP_USERDATA` (or a similarly
   explicit mechanism). If something truly must be global, use a safe primitive and say
@@ -86,8 +94,11 @@ platform_win32 (bin "mangox")  ──calls──▶  game (lib)
 - **Memory:** follow HH's model — allocate big blocks up front, no per-frame heap
   allocation in the game loop once warmed up. Arena design gets decided when HH
   introduces it (~day 30s) and recorded here.
-- **Errors:** platform setup failures return `Result` or log and exit cleanly; no
-  `unwrap()` on OS calls. `debug_assert!` for internal invariants.
+- **Errors:** a failure that can happen is handled: platform setup failures return
+  `Result` or log and exit cleanly. A failure that cannot happen uses `expect` with a
+  message saying *why* it cannot happen (`expect("non-empty: filled in init()")`).
+  `unwrap` is linted outside tests (`clippy::unwrap_used`; allowed in tests by
+  `clippy.toml`). `debug_assert!` for internal invariants.
 - **Naming:** standard Rust (`snake_case`, `PascalCase` types). Win32 names stay as
   windows-sys spells them.
 - **Comments explain why**: the OS behavior relied on, units, the reason behind a
@@ -134,6 +145,7 @@ cargo test --workspace
 
 ```
 Cargo.toml                 workspace, shared lints and profiles
+clippy.toml                clippy configuration (unwrap allowed in tests)
 crates/
   platform_win32/          the executable (mangox.exe); Win32 platform layer
   game/                    platform-independent game layer

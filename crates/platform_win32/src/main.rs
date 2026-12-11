@@ -144,11 +144,13 @@ fn run() -> Result<(), Win32Error> {
         // SAFETY: `message` is a valid, writable MSG.
         let result = unsafe { GetMessageW(&mut message, null_mut(), 0, 0) };
         if result > 0 {
-            // SAFETY: `message` was just filled in by GetMessageW.
-            unsafe {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
+            // SAFETY: `message` was just filled in by GetMessageW. TranslateMessage only
+            // reads it, and may post a character message for keyboard input.
+            unsafe { TranslateMessage(&message) };
+            // SAFETY: `message` was just filled in by GetMessageW. This calls
+            // `window_proc`, which only takes `&Win32State`, so the re-entrant call
+            // cannot alias a `&mut` held here (decision 0003).
+            unsafe { DispatchMessageW(&message) };
         } else if result == 0 {
             // WM_QUIT. Nothing posts it yet, but it must end the loop if it ever comes.
             break;
@@ -269,8 +271,20 @@ fn paint_black(window: HWND) {
 
 /// Writes a line to the debugger's output window (Visual Studio "Output") and, in debug
 /// builds, to the console.
+///
+/// Never panics on a failed write. It is called from the window procedure, where a panic
+/// aborts the whole process, and losing a log line must never end the game.
 fn debug_log(text: &str) {
-    eprintln!("{text}");
+    // Release builds have no console, so writing to stderr would be wasted work.
+    // `eprintln!` is not used because it panics if stderr is redirected somewhere that
+    // fails (a closed pipe, a full disk). The error is ignored on purpose: there is
+    // nowhere left to report a failure to log.
+    #[cfg(debug_assertions)]
+    {
+        use std::io::Write;
+        let _ = writeln!(std::io::stderr(), "{text}");
+    }
+
     // OutputDebugStringW wants NUL-terminated UTF-16.
     let wide: Vec<u16> = text.encode_utf16().chain("\n\0".encode_utf16()).collect();
     // SAFETY: `wide` is NUL-terminated and outlives the call.
