@@ -18,6 +18,18 @@ unsafe_op_in_unsafe_fn = "deny"
 [workspace.lints.clippy]
 # Every `unsafe` block carries a `// SAFETY:` comment saying why it is sound.
 undocumented_unsafe_blocks = "warn"
+# One unsafe operation per `unsafe` block, so each SAFETY comment justifies exactly one
+# operation and the blocks stay as small as possible.
+multiple_unsafe_ops_per_block = "warn"
+# Failures are handled (`Result`) or the impossibility is documented (`expect` with a
+# message saying why it cannot fail); a bare `unwrap` says neither.
+unwrap_used = "warn"
+# All diagnostic output goes through the platform's `debug_log`, which never panics:
+# the print macros panic if the write fails, and a panic inside the window procedure
+# aborts the process.
+print_stderr = "warn"
+print_stdout = "warn"
+dbg_macro = "warn"
 
 [profile.dev]
 # Keep the dev build fast enough to run the game loop while still debuggable.

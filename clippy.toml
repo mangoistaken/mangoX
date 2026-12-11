@@ -1,0 +1,3 @@
+# `unwrap` is linted (workspace Cargo.toml), but in tests a panic is exactly how a test
+# fails, so `unwrap` is the idiomatic way to say "this must succeed".
+allow-unwrap-in-tests = true

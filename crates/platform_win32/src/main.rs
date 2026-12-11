@@ -144,11 +144,13 @@ fn run() -> Result<(), Win32Error> {
         // SAFETY: `message` is a valid, writable MSG.
         let result = unsafe { GetMessageW(&mut message, null_mut(), 0, 0) };
         if result > 0 {
-            // SAFETY: `message` was just filled in by GetMessageW.
-            unsafe {
-                TranslateMessage(&message);
-                DispatchMessageW(&message);
-            }
+            // SAFETY: `message` was just filled in by GetMessageW. TranslateMessage only
+            // reads it, and may post a character message for keyboard input.
+            unsafe { TranslateMessage(&message) };
+            // SAFETY: `message` was just filled in by GetMessageW. This calls
+            // `window_proc`, which only takes `&Win32State`, so the re-entrant call
+            // cannot alias a `&mut` held here (decision 0003).
+            unsafe { DispatchMessageW(&message) };
         } else if result == 0 {
             // WM_QUIT. Nothing posts it yet, but it must end the loop if it ever comes.
             break;
