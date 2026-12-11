@@ -35,6 +35,10 @@ The author is **learning while building** and must understand every line in the 
 - **Name branches and commits after what the change does** (`win32-window`, "Open a
   Win32 window with a message loop"), never after HH days: "day-002" means nothing when
   reading history later. One branch per piece of work, merged into `main` by PR.
+- **Record decisions** in `docs/decisions/` (format and rules in its README) when a
+  choice is hard to reverse, diverges from HH, goes against the usual Rust habit, or
+  rejected real alternatives. Write the record in the same change that applies the
+  decision. Local choices a code comment explains don't need one.
 - **No AI attribution:** never add `Co-Authored-By: Claude` trailers to commits or
   "Generated with Claude Code" to PRs. The author is the only contributor.
 
@@ -134,6 +138,7 @@ crates/
   platform_win32/          the executable (mangox.exe); Win32 platform layer
   game/                    platform-independent game layer
 docs/
+  decisions/               decision records (NNNN-title.md), index in README.md
   archive/                 C++ physics engine design + Turkish walkthrough
 ```
 
