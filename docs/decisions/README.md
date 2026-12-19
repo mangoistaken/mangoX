@@ -45,3 +45,4 @@ What this costs and what it gives; what it constrains later.
 | [0004](0004-no-teardown-on-exit.md) | No resource teardown on exit | Accepted |
 | [0005](0005-wide-win32-apis.md) | Wide (`W`) Win32 APIs only | Accepted |
 | [0006](0006-per-monitor-dpi-awareness.md) | Per-monitor DPI awareness (v2) | Accepted |
+| [0007](0007-cpu-backbuffer.md) | Reusable CPU backbuffer and borrowed pixels | Accepted |

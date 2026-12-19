@@ -58,7 +58,7 @@ a modern or Rust-native approach fits better, mangoX takes it.
 
 - [x] Workspace skeleton, first Win32 call
 - [x] Window and message loop
-- [ ] Backbuffer and software rendering
+- [x] CPU backbuffer and software rendering (animated gradient)
 - [ ] Keyboard and gamepad input
 - [ ] Sound output
 - [ ] Frame timing and a fixed frame rate
@@ -77,6 +77,10 @@ git clone https://github.com/mangoistaken/mangoX.git
 cd mangoX
 cargo run
 ```
+
+The window shows a scrolling blue and green gradient. Animation advances once per
+frame, so its speed depends on the machine and window size. Rendering pauses when
+minimized. Frame pacing is still on the roadmap.
 
 Before sending changes:
 

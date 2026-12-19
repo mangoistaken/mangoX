@@ -4,11 +4,8 @@
 //! The game crate never sees Win32: it gets a pixel buffer, input and time from here,
 //! once per frame.
 //!
-//! Current state: a window with a message loop that closes cleanly. The client area is
-//! painted black; a back buffer comes next.
+//! Each frame the game fills a CPU backbuffer and GDI presents it.
 
-// Debug builds keep the console so `eprintln!` output is visible; release builds are a
-// pure GUI application with no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 use core::cell::Cell;
@@ -17,8 +14,11 @@ use core::fmt;
 use core::ptr::{null, null_mut};
 use std::process::ExitCode;
 
-use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, WPARAM};
-use windows_sys::Win32::Graphics::Gdi::{BLACKNESS, BeginPaint, EndPaint, PAINTSTRUCT, PatBlt};
+use windows_sys::Win32::Foundation::{GetLastError, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, DIB_RGB_COLORS, EndPaint, GetDC, HDC,
+    PAINTSTRUCT, ReleaseDC, SRCCOPY, StretchDIBits,
+};
 use windows_sys::Win32::System::Diagnostics::Debug::OutputDebugStringW;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -26,9 +26,10 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CREATESTRUCTW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, CreateWindowExW, DefWindowProcW,
-    DispatchMessageW, GWLP_USERDATA, GetMessageW, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG,
-    RegisterClassW, SetWindowLongPtrW, TranslateMessage, WM_ACTIVATEAPP, WM_CLOSE, WM_DESTROY,
-    WM_NCCREATE, WM_PAINT, WM_SIZE, WNDCLASSW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    DispatchMessageW, GWLP_USERDATA, GetClientRect, GetWindowLongPtrW, IDC_ARROW, LoadCursorW, MSG,
+    PM_REMOVE, PeekMessageW, RegisterClassW, SIZE_MINIMIZED, SetWindowLongPtrW, TranslateMessage,
+    WM_ACTIVATEAPP, WM_CLOSE, WM_DESTROY, WM_NCCREATE, WM_PAINT, WM_QUIT, WM_SIZE, WNDCLASSW,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE, WaitMessage,
 };
 use windows_sys::w;
 
@@ -42,9 +43,13 @@ use windows_sys::w;
 struct Win32State {
     /// Cleared when the window is closed or destroyed; the main loop exits on false.
     running: Cell<bool>,
+    minimized: Cell<bool>,
+    // Temporarily empty while rendering or presenting, even on nested WM_PAINT.
+    frame: Cell<Option<Backbuffer>>,
 }
 
 /// A failed Win32 call: the function's name and its `GetLastError` code.
+#[derive(Debug)]
 struct Win32Error {
     function: &'static str,
     code: u32,
@@ -59,6 +64,8 @@ impl Win32Error {
         Self { function, code }
     }
 }
+
+impl std::error::Error for Win32Error {}
 
 impl fmt::Display for Win32Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -76,13 +83,13 @@ fn main() -> ExitCode {
     }
 }
 
-fn run() -> Result<(), Win32Error> {
+fn run() -> Result<(), Box<dyn std::error::Error>> {
     enable_dpi_awareness();
 
     // SAFETY: a null module name asks for the handle of our own executable.
     let instance = unsafe { GetModuleHandleW(null()) };
     if instance.is_null() {
-        return Err(Win32Error::last("GetModuleHandleW"));
+        return Err(Win32Error::last("GetModuleHandleW").into());
     }
 
     // The state lives as long as the program: leaking it gives a `&'static` reference,
@@ -91,6 +98,8 @@ fn run() -> Result<(), Win32Error> {
     // reclaims it on exit, as with every other startup resource.
     let state: &'static Win32State = Box::leak(Box::new(Win32State {
         running: Cell::new(true),
+        minimized: Cell::new(false),
+        frame: Cell::new(None),
     }));
 
     let class_name = w!("MangoXWindowClass");
@@ -111,7 +120,7 @@ fn run() -> Result<(), Win32Error> {
     // SAFETY: `window_class` is fully initialized and its strings are `w!` literals that
     // live for the whole program.
     if unsafe { RegisterClassW(&window_class) } == 0 {
-        return Err(Win32Error::last("RegisterClassW"));
+        return Err(Win32Error::last("RegisterClassW").into());
     }
 
     // SAFETY: the class was registered above. The last argument is delivered to the
@@ -134,31 +143,53 @@ fn run() -> Result<(), Win32Error> {
         )
     };
     if window.is_null() {
-        return Err(Win32Error::last("CreateWindowExW"));
+        return Err(Win32Error::last("CreateWindowExW").into());
     }
 
+    let mut blue_offset = 0u8;
     while state.running.get() {
         let mut message = MSG::default();
-        // GetMessageW blocks until a message arrives. It returns -1 on error, despite
-        // returning BOOL, so `> 0` is checked instead of plain truthiness.
-        // SAFETY: `message` is a valid, writable MSG.
-        let result = unsafe { GetMessageW(&mut message, null_mut(), 0, 0) };
-        if result > 0 {
-            // SAFETY: `message` was just filled in by GetMessageW. TranslateMessage only
-            // reads it, and may post a character message for keyboard input.
+        // Drain the queue without waiting for input before each frame.
+        while state.running.get() {
+            // SAFETY: message is writable and the null filter includes thread messages.
+            if unsafe { PeekMessageW(&mut message, null_mut(), 0, 0, PM_REMOVE) } == 0 {
+                break;
+            }
+            if message.message == WM_QUIT {
+                return Ok(());
+            }
+            // SAFETY: PeekMessageW initialized the message.
             unsafe { TranslateMessage(&message) };
-            // SAFETY: `message` was just filled in by GetMessageW. This calls
-            // `window_proc`, which only takes `&Win32State`, so the re-entrant call
-            // cannot alias a `&mut` held here (decision 0003).
+            // SAFETY: the message is valid and no buffer borrow crosses dispatch.
             unsafe { DispatchMessageW(&message) };
-        } else if result == 0 {
-            // WM_QUIT. Nothing posts it yet, but it must end the loop if it ever comes.
-            break;
-        } else {
-            return Err(Win32Error::last("GetMessageW"));
         }
-    }
+        if !state.running.get() {
+            break;
+        }
 
+        let size = client_size(window)?;
+        if state.minimized.get() || size.0 <= 0 || size.1 <= 0 {
+            // SAFETY: the queue was drained above. A restore or close wakes us.
+            if unsafe { WaitMessage() } == 0 {
+                return Err(Win32Error::last("WaitMessage").into());
+            }
+            continue;
+        }
+
+        let mut frame = state.frame.take().unwrap_or_default();
+        frame.render(size, blue_offset)?;
+        state.frame.set(Some(frame));
+
+        // SAFETY: window is live and belongs to this thread.
+        let dc = unsafe { GetDC(window) };
+        if dc.is_null() {
+            return Err("GetDC failed".into());
+        }
+        present(state, dc, size);
+        // SAFETY: release the common DC on the thread that acquired it.
+        unsafe { ReleaseDC(window, dc) };
+        blue_offset = blue_offset.wrapping_add(1);
+    }
     // No teardown: the window, its class and the state are released by the OS on exit,
     // in bulk. Destroying them one by one would only delay closing (HH day 3).
     Ok(())
@@ -215,7 +246,7 @@ unsafe extern "system" fn window_proc(
 
     match message {
         WM_SIZE => {
-            debug_log("WM_SIZE");
+            state.minimized.set(wparam == SIZE_MINIMIZED as usize);
             0
         }
         WM_CLOSE => {
@@ -236,7 +267,7 @@ unsafe extern "system" fn window_proc(
             0
         }
         WM_PAINT => {
-            paint_black(window);
+            repaint(window, state);
             0
         }
         // SAFETY: forwards the arguments Windows gave us, unchanged.
@@ -244,31 +275,105 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-/// Fills the area Windows asks us to repaint with black. BeginPaint/EndPaint must
-/// bracket every WM_PAINT: EndPaint marks the area as painted, otherwise Windows keeps
-/// sending WM_PAINT forever.
-fn paint_black(window: HWND) {
-    let mut paint = PAINTSTRUCT::default();
-    // SAFETY: called while handling WM_PAINT for `window`; `paint` is writable.
-    let device_context = unsafe { BeginPaint(window, &mut paint) };
-    // RECT stores corners (left/top/right/bottom); PatBlt wants origin and size.
-    let area = paint.rcPaint;
-    // SAFETY: `device_context` comes from the BeginPaint above and is valid until
-    // EndPaint.
-    unsafe {
-        PatBlt(
-            device_context,
-            area.left,
-            area.top,
-            area.right - area.left,
-            area.bottom - area.top,
-            BLACKNESS,
-        );
+fn client_size(window: HWND) -> Result<(i32, i32), Win32Error> {
+    let mut rect = RECT::default();
+    // SAFETY: rect is writable. Client coordinates start at (0, 0).
+    if unsafe { GetClientRect(window, &mut rect) } == 0 {
+        return Err(Win32Error::last("GetClientRect"));
     }
-    // SAFETY: pairs with the BeginPaint above, same window and PAINTSTRUCT.
+    Ok((rect.right, rect.bottom))
+}
+
+#[derive(Default)]
+struct Backbuffer {
+    pixels: Vec<u32>,
+    size: (i32, i32),
+}
+
+impl Backbuffer {
+    fn render(
+        &mut self,
+        size: (i32, i32),
+        blue_offset: u8,
+    ) -> Result<(), std::collections::TryReserveError> {
+        let (width, height) = size;
+        if size != self.size {
+            // Positive i32 dimensions multiply without overflow on our x64 target.
+            let count = width as usize * height as usize;
+            if count > self.pixels.capacity() {
+                self.pixels.try_reserve_exact(count - self.pixels.len())?;
+            }
+            self.pixels.resize(count, 0);
+            self.size = size;
+        }
+        game::render_gradient(
+            game::PixelBuffer {
+                pixels: &mut self.pixels,
+                width: width as usize,
+            },
+            blue_offset,
+            0,
+        );
+        Ok(())
+    }
+}
+
+/// Interactive resizing runs a Windows modal loop. Stretch the last complete
+/// frame until the main loop can render at the new resolution.
+fn repaint(window: HWND, state: &Win32State) {
+    let mut paint = PAINTSTRUCT::default();
+    // SAFETY: called for WM_PAINT with a writable paint structure.
+    let dc = unsafe { BeginPaint(window, &mut paint) };
+    if !dc.is_null()
+        && let Ok(size) = client_size(window)
+    {
+        present(state, dc, size);
+    }
+    // SAFETY: paired with BeginPaint for this window and paint structure.
     unsafe { EndPaint(window, &paint) };
 }
 
+fn present(state: &Win32State, dc: HDC, (dest_width, dest_height): (i32, i32)) {
+    // Take ownership across GDI so re-entry cannot resize the source or panic
+    // on a RefCell borrow. A nested paint will find no frame and return.
+    let Some(frame) = state.frame.take() else {
+        return;
+    };
+    let (width, height) = frame.size;
+    let info = BITMAPINFO {
+        bmiHeader: BITMAPINFOHEADER {
+            biSize: size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: width,
+            biHeight: -height, // Negative means the first row is at the top.
+            biPlanes: 1,
+            biBitCount: 32,
+            biCompression: BI_RGB,
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    // SAFETY: the live DC comes from GetDC or BeginPaint. The owned frame
+    // contains width * height u32s, BGRX on little-endian Windows. Each row
+    // already meets DIB's four-byte alignment. GDI reads it synchronously.
+    unsafe {
+        StretchDIBits(
+            dc,
+            0,
+            0,
+            dest_width,
+            dest_height,
+            0,
+            0,
+            width,
+            height,
+            frame.pixels.as_ptr().cast(),
+            &info,
+            DIB_RGB_COLORS,
+            SRCCOPY,
+        );
+    }
+    state.frame.set(Some(frame));
+}
 /// Writes a line to the debugger's output window (Visual Studio "Output") and, in debug
 /// builds, to the console.
 ///
@@ -289,4 +394,21 @@ fn debug_log(text: &str) {
     let wide: Vec<u16> = text.encode_utf16().chain("\n\0".encode_utf16()).collect();
     // SAFETY: `wide` is NUL-terminated and outlives the call.
     unsafe { OutputDebugStringW(wide.as_ptr()) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn resize_reuses_storage_and_updates_row_boundaries() {
+        let mut frame = Backbuffer::default();
+        frame.render((8, 4), 0).unwrap();
+        let storage = frame.pixels.as_ptr();
+        frame.render((3, 2), 1).unwrap();
+        assert_eq!(frame.pixels, [1, 2, 3, 257, 258, 259]);
+        frame.render((4, 8), 2).unwrap();
+        assert_eq!(frame.pixels.as_ptr(), storage);
+        assert_eq!(frame.pixels[31], 0x0705);
+    }
 }
